@@ -29,6 +29,7 @@ import com.verlintas.baic2.core.network.provider.BODY_LIMIT
 import com.verlintas.baic2.core.network.provider.ProviderException
 import com.verlintas.baic2.core.network.provider.ToolCallHistory
 import com.verlintas.baic2.core.network.provider.executeWithRetry
+import com.verlintas.baic2.core.network.provider.executeRateLimited
 import com.verlintas.baic2.core.network.provider.mapHttpError
 import com.verlintas.baic2.core.network.provider.mapIOException
 import com.verlintas.baic2.core.network.sse.SseParser
@@ -130,7 +131,7 @@ class GeminiProvider(
         val job = currentCoroutineContext()[Job]
         val cancelCall = job?.invokeOnCompletion { call.cancel() }
         try {
-            val response = call.execute()
+            val response = call.executeRateLimited()
             if (!response.isSuccessful) {
                 val body = runCatching { response.body?.string() }.getOrNull().orEmpty().take(BODY_LIMIT)
                 throw ProviderException(

@@ -23,6 +23,7 @@ import com.verlintas.baic2.core.model.ProviderError
 import java.io.IOException
 import java.net.SocketTimeoutException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.withLock
 import okhttp3.Call
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -30,6 +31,32 @@ import okhttp3.Response
 
 internal const val BODY_LIMIT = 2_000
 internal const val RETRY_DELAY_MS = 500L
+
+/** Shared process-wide start-rate gate: one provider request every 7.5 seconds. */
+internal const val API_REQUEST_INTERVAL_MS = 7_500L
+
+private object ApiRequestRateGate {
+    private val mutex = kotlinx.coroutines.sync.Mutex()
+    private var lastRequestStartedNanos = 0L
+
+    suspend fun waitTurn() {
+        mutex.withLock {
+            val now = System.nanoTime()
+            val elapsedMs = if (lastRequestStartedNanos == 0L) API_REQUEST_INTERVAL_MS else
+                (now - lastRequestStartedNanos) / 1_000_000L
+            if (lastRequestStartedNanos != 0L && elapsedMs < API_REQUEST_INTERVAL_MS) {
+                delay(API_REQUEST_INTERVAL_MS - elapsedMs)
+            }
+            lastRequestStartedNanos = System.nanoTime()
+        }
+    }
+}
+
+/** Rate-limits every outgoing model/provider request, including concurrent agent calls. */
+internal suspend fun Call.executeRateLimited(): Response {
+    ApiRequestRateGate.waitTurn()
+    return execute()
+}
 
 internal fun httpErrorKind(code: Int): ProviderError.Kind = when {
     code == 401 || code == 403 -> ProviderError.Kind.AUTH
@@ -85,7 +112,7 @@ internal suspend fun OkHttpClient.executeWithRetry(
     while (true) {
         try {
             val call = newCall(requestBuilder())
-            val response = call.execute()
+            val response = call.executeRateLimited()
             if (response.isSuccessful || attempt >= 1 || !isRetryable(response.code)) {
                 return call to response
             }
